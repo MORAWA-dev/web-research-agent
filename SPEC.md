@@ -117,15 +117,15 @@ Enforce foreign keys and unique logical write keys. Commit evidence observations
 | OpenAI live calls | 2 when enabled |
 | Retries per operation | 2 beyond the initial attempt |
 | Execution time | 300 seconds |
-| LLM tokens | Explicit configurable per-provider budgets. Numeric defaults require review. |
+| LLM tokens | Configurable per-provider budgets detailed under Final implementation decisions. |
 
 Count retry attempts against the corresponding retrieval or model call limits. Before a call or retry, check remaining attempt, token, and time budgets. Account for actual usage when supplied. Label estimated cost and identify unavailable usage. Avoid repeat retrieval within a run, skip unnecessary LLM calls, and avoid silent provider substitution.
 
 | Exit code | Outcome |
 | --- | --- |
-| 0 | Completed. The requested target was reached or the eligible in-scope work finished. Empty results and unconfirmed findings can occur in completed runs. |
+| 0 | Completed and both reports exported. The requested target was reached or the eligible in-scope work finished. Empty results and unconfirmed findings can occur in completed runs. |
 | 1 | Failed. A fatal error prevented a usable result. Preserve any committed run history and record the failure when storage is available. |
-| 2 | Partial. A budget, interruption, or failure left required work unfinished and usable results remain. Report the reason, achieved scope, and unresolved findings. |
+| 2 | Partial. Required research remains unfinished with usable results, or completed research has a recoverable export failure. Report the reason, achieved scope, and unresolved findings. |
 
 A malformed model assessment is unusable. Preserve the evidence, record the failure, and keep the claim unconfirmed when deterministic evidence cannot settle it. An unavailable optional reviewer alone does not make a run partial. Record a telemetry outage locally and continue research when the required work can still proceed. If report publication fails after SQLite commits, preserve the records for regeneration and surface the export failure.
 
@@ -139,7 +139,7 @@ Maintain a versioned benchmark with human-labeled expectations. Use OpenAI as an
 
 ## Phased Implementation Plan
 
-1. Establish the request and report contracts, evidence rules, typed state, and synthetic fixture coverage. Agree on the remaining correctness decisions before wiring live providers.
+1. Establish the request and report contracts, evidence rules, typed state, and synthetic fixture coverage. Use the final decisions below as the acceptance baseline.
 2. Build the SQLite persistence and deterministic Finder–Verifier–Organizer–Reporter path using fixture-backed retrieval. Verify CLI outcomes, atomic writes, partial results, and report regeneration.
 3. Integrate scoped Firecrawl retrieval and boundary budgets. Add Cohere structured classification and optional OpenAI review with contract validation and failure tests.
 4. Add redacted Langfuse telemetry, run the labeled benchmark, and conduct an opted-in smoke test against permitted public sources when authorized. Record the baseline and review aggregate acceptance thresholds.
@@ -150,11 +150,22 @@ A graphical interface, interactive human-review CLI, asynchronous concurrency, c
 
 ## Further Notes
 
-### Decisions requiring review before implementation
+### Final implementation decisions
 
-1. **Redirect authority and domain matching.** Propose exact host matching with explicitly listed subdomains. Confirm that the chosen Firecrawl integration can enforce eligibility before each redirect hop. If it exposes only the final URL after fetching, determine whether a permitted enforcement mechanism is available or restrict the paths that require redirects.
-2. **Identity and mixed evidence.** Define how a free-text request becomes a deterministic claim identity and what signals qualify two sources as independent, especially when lineage is unavailable. Propose explicit normalized claim fields, conservative aliases, and treating unverifiable independence as insufficient for secondary-source confirmation. Define how a later conflict revises an earlier decision within the same run and affects early target completion.
-3. **Budget accounting and finalization.** Set numeric token defaults and decide how to reserve tokens when usage is missing and how to bound discovery work performed behind a single Firecrawl request. Define whether the 300-second limit includes local report finalization. Propose reserving finalization time within that limit.
-4. **Usable partial results.** Define the minimum durable content that qualifies for exit 2 and the exact classification when one report export fails. Propose that committed findings or review items with traceable evidence qualify as usable when a validated report can be produced or regenerated. Decide how an interrupted run with only scope and diagnostics should be reported.
+**Source policy.** Match exact normalized hostnames. Subdomains, related hosts, and redirect destinations require their own explicit permission. Reject malformed URLs, unsupported protocols, and out-of-scope destinations. Check seed URLs, candidate URLs, and each redirect hop before retrieval. Before enabling live retrieval, verify Firecrawl's current redirect capabilities against its official documentation. If the provider cannot enforce eligibility before fetching a hop, disable the affected retrieval path, record the limitation, and use synthetic fixtures or explicitly authorized static inputs. Post-fetch validation cannot satisfy this requirement. Test permitted hosts, subdomains, deceptive suffixes, and unauthorized redirects.
 
-This specification records agreed requirements and proposed implementation details for review. Application implementation awaits approval.
+**Finding identity and conflicts.** Derive stable identifiers from structured canonical subject, predicate, claim object, and supported time scope. Normalize whitespace and case only where meaning is preserved. Keep uncertain aliases and semantically similar claims separate. Preserve publisher and underlying source lineage when available. Syndicated, mirrored, or duplicated material is dependent, and differing URLs or domains alone do not establish independence. Secondary evidence with uncertain independence cannot establish confirmation. Preserve all admissible conflicts and append revisions, including demotions from confirmed to unconfirmed. Reconcile all collected evidence before counting distinct findings by their latest valid per-run decision. Mark target-based early stops as non-exhaustive and describe the unprocessed scope.
+
+**Limits and usage.** Cohere defaults to 10 calls, 30,000 total input tokens, 10,000 total output tokens, and 1,024 output tokens per request. Live OpenAI is off by default and when enabled defaults to two calls, 6,000 total input tokens, 2,000 total output tokens, and 1,024 output tokens per request. Include reported reasoning tokens in output accounting without double counting tokens already included by the provider. Reserve estimated input and maximum output before each request. Reconcile against actual usage when available and retain the conservative reservation as estimated when usage is unavailable. Bound discovery with explicit result limits. Use a monotonic clock for the best-effort 300-second target, with up to 270 seconds for external operations and 30 seconds reserved for persistence and report finalization. Check remaining time before provider calls and retries and cap provider timeouts accordingly. Record exhaustion and missing usage in the execution summary.
+
+**Research and export outcomes.** Track research and report export independently. A usable partial result contains at least one committed finding or review item with traceable evidence and provenance and enough persisted data to produce a validated report. Keep diagnostics-only interrupted runs in execution history and return exit 1. Return exit 0 for completed research with both exports successful. Return exit 2 for incomplete research with usable results or completed research with an export failure and recoverable report data. Return exit 1 for a fatal failure with neither usable research results nor a recoverable report. Generate reports without live providers, preserve committed records on export failure, and use atomic replacement where practical.
+
+Phase 1 is approved and limited to typed contracts and graph state, deterministic evidence rules, and synthetic acceptance fixtures. Live providers, SQLite integration, orchestration, and the report and CLI implementations belong to later phases.
+
+### Phase 1 confirmation boundary
+
+Classification and report validation use the same deterministic gate. Its inputs are the structured finding, observed evidence, and permitted domains. Confirmation requires attributable literal support for the complete claim and for its explicit period when dated. The gate recognizes direct first-party statements, explicitly attributed observations, and explicit contradictory assertions. It leaves ambiguous passages and unsupported paraphrase unconfirmed. A publication or collection date does not supply a date for the claim. Reports evaluate current status as of the UTC date the run ended.
+
+For secondary-only confirmation, distinct source records must each affirm independent direct observation in their excerpts and have distinct normalized publisher and underlying lineage identifiers. Syntactically valid metadata or an LLM judgment alone cannot establish a claim or its independence. The gate works from the excerpts and attribution recorded by evidence collection. Phase 1 fixtures do not authenticate live publishers or verify source retrieval.
+
+Report validation recalculates confirmation from cited support and checks collected evidence for material conflicts before accepting the latest decision. Equal decision revisions must be identical. Review entries are referenced by decision ID. Committed finding identity and its nested time scope are immutable.
