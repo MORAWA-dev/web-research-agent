@@ -169,3 +169,48 @@ Classification and report validation use the same deterministic gate. Its inputs
 For secondary-only confirmation, distinct source records must each affirm independent direct observation in their excerpts and have distinct normalized publisher and underlying lineage identifiers. Syntactically valid metadata or an LLM judgment alone cannot establish a claim or its independence. The gate works from the excerpts and attribution recorded by evidence collection. Phase 1 fixtures do not authenticate live publishers or verify source retrieval.
 
 Report validation recalculates confirmation from cited support and checks collected evidence for material conflicts before accepting the latest decision. Equal decision revisions must be identical. Review entries are referenced by decision ID. Committed finding identity and its nested time scope are immutable.
+
+### Phase 2 fixture workflow
+
+The `run` command requires a local `--fixtures` corpus with discovery URLs and
+synthetic page records. The corpus supplies structured findings and observed
+excerpts. Finder normalizes and deduplicates seed and discovery URLs. Verifier
+checks policy before each fixture lookup and redirect hop. A fixture lookup
+counts as one retrieval attempt, including redirect hops. Missing fixtures
+terminate the run with a recorded issue. The implementation skips live model
+classification and review and keeps unresolved findings in the review queue.
+
+SQLite stores a validated request and terminal summary, canonical findings,
+run-scoped observations, revisioned decisions, evidence-role links, review items,
+and candidate commit receipts. The receipts record achieved scope and protect
+writes against divergent replay. One organizer transaction covers a candidate
+and the resulting revisions. The organizer checks accumulated evidence before
+the graph counts committed confirmations. Regeneration uses stored decisions
+and evidence with no fixture or provider dependency. Markdown and JSON are
+replaced atomically per file. Report export status is tracked independently of
+research status.
+
+For fixture research, `claim_scope` declares the exact predicate and object,
+with an optional subject. The original literal usage-question forms also
+establish that relationship. Other free-text requests without a structured
+scope cannot produce confirmations. Reports at schema version 1.1 preserve
+claim-to-observation bindings and verify them against citations. Observations
+from distinct structural claim fields cannot establish equivalence through
+rendered text. The workflow rejects future observations at ingestion and uses
+the same timezone-aware timestamp for terminal reconciliation and validation.
+It rechecks the confirmation target before committing the terminal outcome.
+
+Discovery is checked against the deadline before and after execution. SQLite
+records known discovery scope and lookup attempts before use. Required
+candidate receipts and other writes are checked within their transaction.
+Receipts identify stable fixture inputs and reject divergent replay. Terminal
+revisions and the validated research summary commit together, and later exports
+may update only export status. If terminal persistence fails, committed
+observations, decisions, and progress can produce a conservative partial report
+without resuming research. URLs with recognized authentication or signature
+parameters are excluded before storage and export, with generic diagnostics.
+
+Regeneration stages artifacts and preserves the previous generation when file
+publication or export-status persistence fails. Phase 2 databases created
+before claim bindings and durable progress were added require a new fixture run
+for a schema 1.1 report. Phase 1 schema 1.0 contract checks remain supported.

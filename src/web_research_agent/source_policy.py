@@ -1,10 +1,46 @@
 import re
 from collections.abc import Collection
-from urllib.parse import SplitResult, urljoin, urlsplit
+from urllib.parse import SplitResult, unquote_plus, urljoin, urlsplit
 
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _DNS_AUTHORITY = re.compile(r"[a-zA-Z0-9.-]+(?::[0-9]+)?")
 _INVALID_URL_CHAR = re.compile(r"[\\\s\x00-\x1f\x7f]|%(?![0-9a-fA-F]{2})")
+_CREDENTIAL_PARAMETERS = {
+    "api_key",
+    "apikey",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "auth_token",
+    "token",
+    "auth",
+    "authorization",
+    "authentication",
+    "credential",
+    "credentials",
+    "client_secret",
+    "secret",
+    "password",
+    "passwd",
+    "signature",
+    "sig",
+    "signed",
+    "awsaccesskeyid",
+    "googleaccessid",
+    "key_pair_id",
+    "session_token",
+}
+
+
+def _check_parameters(parsed: SplitResult) -> None:
+    for parameters in (parsed.query, parsed.fragment):
+        for part in re.split(r"[&;?]", parameters):
+            name, separator, _ = part.partition("=")
+            if not separator:
+                continue
+            key = unquote_plus(name).strip().casefold().replace("-", "_")
+            if key in _CREDENTIAL_PARAMETERS or key.startswith(("x_amz_", "x_goog_")):
+                raise ValueError("URL contains a prohibited authentication parameter")
 
 
 def normalize_hostname(hostname: str) -> str:
@@ -23,7 +59,9 @@ def normalize_hostname(hostname: str) -> str:
 def _split_url(url: str) -> SplitResult:
     if not url or _INVALID_URL_CHAR.search(url):
         raise ValueError("Malformed URL")
-    return urlsplit(url)
+    parsed = urlsplit(url)
+    _check_parameters(parsed)
+    return parsed
 
 
 def _retrieval_url_parts(url: str) -> tuple[SplitResult, str]:

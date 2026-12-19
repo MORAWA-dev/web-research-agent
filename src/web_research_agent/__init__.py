@@ -1,2 +1,3 @@
-def main() -> None:
-    print("Hello from web-research-agent!")
+from web_research_agent.main import main
+
+__all__ = ["main"]

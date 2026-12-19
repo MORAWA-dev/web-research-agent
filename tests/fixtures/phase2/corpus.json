@@ -1,0 +1,50 @@
+{
+  "discovery_urls": [
+    "https://research.example/alder#duplicate",
+    "https://research.example/birch"
+  ],
+  "pages": [
+    {
+      "url": "https://research.example/alder",
+      "observations": [
+        {
+          "finding": {
+            "canonical_subject": "Alder Labs",
+            "predicate": "uses",
+            "claim_object": "Example Service"
+          },
+          "evidence": {
+            "evidence_id": "synthetic-alder",
+            "source_url": "https://research.example/alder",
+            "source_type": "primary",
+            "publisher": "Alder Labs",
+            "excerpt": "Alder Labs uses Example Service.",
+            "observed_at": "2024-01-01T00:00:00Z",
+            "extraction_method": "synthetic fixture"
+          }
+        }
+      ]
+    },
+    {
+      "url": "https://research.example/birch",
+      "observations": [
+        {
+          "finding": {
+            "canonical_subject": "Birch Works",
+            "predicate": "uses",
+            "claim_object": "Example Service"
+          },
+          "evidence": {
+            "evidence_id": "synthetic-birch",
+            "source_url": "https://research.example/birch",
+            "source_type": "primary",
+            "publisher": "Birch Works",
+            "excerpt": "Birch Works may use Example Service.",
+            "observed_at": "2024-01-01T00:00:00Z",
+            "extraction_method": "synthetic fixture"
+          }
+        }
+      ]
+    }
+  ]
+}

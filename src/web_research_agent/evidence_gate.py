@@ -1,13 +1,15 @@
 from collections.abc import Collection, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from itertools import combinations
 from typing import NamedTuple
 
 from web_research_agent.schemas import (
+    ClaimEvidenceBinding,
     ClassificationStatus,
     Evidence,
     EvidenceStrength,
     Finding,
+    ResearchRequest,
     SourceType,
     TimeScope,
 )
@@ -20,6 +22,25 @@ class EvidenceVerdict(NamedTuple):
     current_status_unknown: bool
     conflicting_ids: frozenset[str]
     supporting_ids: frozenset[str]
+
+
+def evidence_for_claim(
+    claim: Finding,
+    findings: Sequence[Finding],
+    evidence: Sequence[Evidence],
+    bindings: Sequence[ClaimEvidenceBinding],
+) -> tuple[tuple[Evidence, ...], set[str]]:
+    identity = (claim.canonical_subject, claim.predicate, claim.claim_object)
+    related = {
+        item.finding_id
+        for item in findings
+        if (item.canonical_subject, item.predicate, item.claim_object) == identity
+    }
+    relevant = {item.evidence_id for item in bindings if item.finding_id in related}
+    supporting = {
+        item.evidence_id for item in bindings if item.finding_id == claim.finding_id
+    }
+    return tuple(item for item in evidence if item.evidence_id in relevant), supporting
 
 
 def _dated(statement: str, period: TimeScope | None) -> str | None:
@@ -88,9 +109,10 @@ def assess_evidence(
     evidence: Sequence[Evidence],
     permitted_domains: Collection[str],
     *,
-    as_of: date | None = None,
+    as_of: date | datetime | None = None,
     request_period: TimeScope | None = None,
     supporting_ids: Collection[str] | None = None,
+    request: ResearchRequest | None = None,
 ) -> EvidenceVerdict:
     """Verify a bounded set of literal, attributable assertions.
 
@@ -99,6 +121,24 @@ def assess_evidence(
     Passing supporting_ids limits which citations can prove the claim, while all
     admissible evidence is still checked for conflicts.
     """
+    instant = as_of if isinstance(as_of, datetime) else None
+    if instant is not None:
+        if instant.utcoffset() is None:
+            raise ValueError("Evidence evaluation timestamp must be timezone-aware")
+        instant = instant.astimezone(UTC)
+    evaluation_day = instant.date() if instant is not None else as_of
+    if request is not None:
+        relevant = request.claim_in_scope(claim)
+        if relevant is not True:
+            return EvidenceVerdict(
+                ClassificationStatus.IRRELEVANT
+                if relevant is False
+                else ClassificationStatus.UNCONFIRMED,
+                None,
+                True,
+                frozenset(),
+                frozenset(),
+            )
     statement = " ".join(
         f"{claim.canonical_subject} {claim.predicate} {claim.claim_object}".split()
     )
@@ -119,7 +159,13 @@ def assess_evidence(
             or not item.publisher
         ):
             continue
-        if as_of is not None and item.observed_at.date() > as_of:
+        if instant is not None and item.observed_at > instant:
+            continue
+        if (
+            instant is None
+            and evaluation_day is not None
+            and item.observed_at.date() > evaluation_day
+        ):
             continue
         subject = " ".join(claim.canonical_subject.split())
         excerpt = " ".join(item.excerpt.split()).removesuffix(".")
@@ -205,11 +251,11 @@ def assess_evidence(
         )
 
     current = (
-        as_of is not None
+        evaluation_day is not None
         and claim_period is not None
         and claim_period.start is not None
         and claim_period.end is not None
-        and claim_period.start <= as_of <= claim_period.end
+        and claim_period.start <= evaluation_day <= claim_period.end
     )
     return EvidenceVerdict(
         ClassificationStatus.CONFIRMED,

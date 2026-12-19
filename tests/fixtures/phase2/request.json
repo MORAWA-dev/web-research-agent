@@ -1,0 +1,7 @@
+{
+  "question": "Which fictional companies are documented as using Example Service?",
+  "finding_description": "An attributable statement of use by a fictional company",
+  "permitted_domains": ["research.example"],
+  "seed_urls": ["https://research.example/alder"],
+  "claim_scope": {"predicate": "uses", "claim_object": "Example Service"}
+}

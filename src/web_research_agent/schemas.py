@@ -1,7 +1,7 @@
 import json
 import re
 from collections.abc import Sequence
-from datetime import UTC, date
+from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from hashlib import sha256
 from typing import Annotated, Literal, Self
@@ -34,6 +34,7 @@ class Contract(BaseModel):
         str_strip_whitespace=True,
         frozen=True,
         revalidate_instances="always",
+        hide_input_in_errors=True,
     )
 
 
@@ -79,6 +80,7 @@ class StopReason(StrEnum):
     SOURCE_POLICY = "source_policy"
     INTERRUPTED = "interrupted"
     FATAL_ERROR = "fatal_error"
+    TARGET_NOT_MET = "target_not_met_after_reconciliation"
 
 
 class TimeScope(Contract):
@@ -130,6 +132,12 @@ class ExecutionBudget(Contract):
         return self
 
 
+class ClaimScope(Contract):
+    predicate: NonemptyText
+    claim_object: NonemptyText
+    canonical_subject: NonemptyText | None = None
+
+
 class ResearchRequest(Contract):
     question: NonemptyText
     finding_description: NonemptyText
@@ -139,6 +147,28 @@ class ResearchRequest(Contract):
     target_confirmed: PositiveInt | None = None
     budget: ExecutionBudget = ExecutionBudget()
     independent_review: bool = False
+    claim_scope: ClaimScope | None = None
+
+    def claim_in_scope(self, finding: "Finding") -> bool | None:
+        scope = self.claim_scope
+        if scope is None:
+            # The original offline fixtures use these literal usage question forms.
+            match = re.fullmatch(
+                r"(?:Who uses|Which (?:organizations|fictional companies) are documented "
+                r"(?:as )?using) (.+)\?",
+                self.question,
+            )
+            if match is None:
+                return None
+            scope = ClaimScope(predicate="uses", claim_object=match[1])
+        return (
+            finding.predicate == scope.predicate
+            and finding.claim_object == scope.claim_object
+            and (
+                scope.canonical_subject is None
+                or finding.canonical_subject == scope.canonical_subject
+            )
+        )
 
     @field_validator("permitted_domains")
     @classmethod
@@ -261,6 +291,8 @@ class FindingDecision(Contract):
     rationale: NonemptyText
     limitations: tuple[NonemptyText, ...] = ()
     current_status_unknown: bool = True
+    evaluated_on: date | None = None
+    evaluated_at: AwareDatetime | None = None
     assessment_ids: tuple[NonemptyText, ...] = ()
 
     @model_validator(mode="after")
@@ -308,7 +340,7 @@ class ReviewItem(Contract):
 
 
 class ProviderUsage(Contract):
-    attempts: NonnegativeInt = 0
+    attempts: NonnegativeInt | None = 0
     retries: NonnegativeInt = 0
     input_tokens: NonnegativeInt | None = None
     output_tokens: NonnegativeInt | None = None
@@ -321,6 +353,7 @@ class ProviderUsage(Contract):
 
 
 class UsageMetrics(Contract):
+    fixture: ProviderUsage = ProviderUsage()
     firecrawl: ProviderUsage = ProviderUsage()
     cohere: ProviderUsage = ProviderUsage()
     openai: ProviderUsage = ProviderUsage()
@@ -334,6 +367,8 @@ class ExecutionSummary(Contract):
     export_status: ExportStatus
     stop_reason: StopReason
     achieved_scope: tuple[NonemptyText, ...] = ()
+    unprocessed_scope: tuple[NonemptyText, ...] = ()
+    scope_known: bool = True
     candidates_processed: NonnegativeInt = 0
     confirmed_count: NonnegativeInt = 0
     non_exhaustive: bool = False
@@ -364,8 +399,13 @@ class ExecutionSummary(Contract):
         return self
 
 
+class ClaimEvidenceBinding(Contract):
+    finding_id: NonemptyText
+    evidence_id: NonemptyText
+
+
 class ResearchReport(Contract):
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "1.1"] = "1.0"
     request: ResearchRequest
     summary: ExecutionSummary
     findings: tuple[Finding, ...] = ()
@@ -373,6 +413,7 @@ class ResearchReport(Contract):
     evidence: tuple[Evidence, ...] = ()
     assessments: tuple[ModelAssessment, ...] = ()
     review_queue: tuple[ReviewItem, ...] = ()
+    claim_bindings: tuple[ClaimEvidenceBinding, ...] = ()
 
     @model_validator(mode="after")
     def validate_references(self) -> Self:
@@ -388,6 +429,29 @@ class ResearchReport(Contract):
         ):
             raise ValueError("Report contains duplicate record IDs")
         latest = latest_decisions(self.summary.run_id, self.decisions)
+        if self.schema_version == "1.1":
+            if any(
+                not is_permitted_url(url, self.request.permitted_domains)
+                for url in self.summary.achieved_scope + self.summary.unprocessed_scope
+            ):
+                raise ValueError("Report scope contains a prohibited source URL")
+            pairs = {(row.finding_id, row.evidence_id) for row in self.claim_bindings}
+            if (
+                len(pairs) != len(self.claim_bindings)
+                or {evidence_id for _, evidence_id in pairs} != evidence.keys()
+                or any(finding_id not in findings for finding_id, _ in pairs)
+            ):
+                raise ValueError("Evidence bindings do not match the report records")
+            if any(item.observed_at > self.summary.ended_at for item in self.evidence):
+                raise ValueError("Report contains a future observation")
+            if any(
+                item.evaluated_at is None
+                or not self.summary.started_at
+                <= item.evaluated_at
+                <= self.summary.ended_at
+                for item in self.decisions
+            ):
+                raise ValueError("Decision evaluation timestamp falls outside the run")
         for assessment in self.assessments:
             if not evidence.keys() >= set(assessment.cited_evidence_ids):
                 raise ValueError("Model assessment cites unknown evidence")
@@ -432,30 +496,59 @@ class ResearchReport(Contract):
         evidence: dict[str, Evidence],
         latest: dict[str, FindingDecision],
     ) -> None:
-        from web_research_agent.evidence_gate import assess_evidence
+        from web_research_agent.evidence_gate import assess_evidence, evidence_for_claim
 
         domains = self.request.permitted_domains
         as_of = self.summary.ended_at.date()
         usable = False
         for decision in self.decisions:
             is_latest = decision == latest[decision.finding_id]
+            decision_date = decision.evaluated_on or as_of
+            if not self.summary.started_at.date() <= decision_date <= as_of:
+                raise ValueError("Decision evaluation falls outside the run")
             cited_ids = (
                 decision.supporting_evidence_ids
                 + decision.conflicting_evidence_ids
                 + decision.contextual_evidence_ids
             )
             cited = tuple(evidence[key] for key in cited_ids)
+            finding = findings[decision.finding_id]
+            observations = self.evidence if is_latest else cited
+            strict = self.schema_version == "1.1"
+            supporters = set(decision.supporting_evidence_ids)
+            if strict:
+                observations, bound = evidence_for_claim(
+                    finding, tuple(findings.values()), observations, self.claim_bindings
+                )
+                if not set(
+                    decision.supporting_evidence_ids + decision.contextual_evidence_ids
+                ) <= bound or not set(decision.conflicting_evidence_ids) <= {
+                    item.evidence_id for item in observations
+                }:
+                    raise ValueError(
+                        "Decision references evidence outside its structured claim binding"
+                    )
+                supporters &= bound
             if any(not is_permitted_url(item.source_url, domains) for item in cited):
                 raise ValueError(
                     "Decision cites evidence outside the permitted source policy"
                 )
             verdict = assess_evidence(
-                findings[decision.finding_id],
-                self.evidence if is_latest else cited,
+                finding,
+                observations,
                 domains,
-                as_of=as_of,
+                as_of=self.summary.ended_at
+                if is_latest
+                else (
+                    decision.evaluated_at
+                    or min(
+                        self.summary.ended_at,
+                        datetime.combine(decision_date, time.max, UTC),
+                    )
+                ),
                 request_period=self.request.temporal_constraint,
-                supporting_ids=decision.supporting_evidence_ids,
+                supporting_ids=supporters,
+                request=self.request if strict else None,
             )
             if decision.classification is ClassificationStatus.CONFIRMED and (
                 verdict.classification is not ClassificationStatus.CONFIRMED
