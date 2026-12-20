@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from web_research_agent.source_policy import (
+    direct_url,
     is_permitted_url,
     normalize_hostname,
     normalize_retrieval_url,
@@ -138,6 +139,20 @@ class ClaimScope(Contract):
     canonical_subject: NonemptyText | None = None
 
 
+HTML_EXTRACTION_METHOD = "direct-html-paragraph-v1"
+PLAINTEXT_EXTRACTION_METHOD = "direct-plaintext-literal-context-v1"
+
+
+class HtmlPublisher(Contract):
+    url: NonemptyText
+    publisher: NonemptyText
+
+    @field_validator("url")
+    @classmethod
+    def normalize_source(cls, value: str) -> str:
+        return direct_url(value, (url_hostname(value),))
+
+
 class ResearchRequest(Contract):
     question: NonemptyText
     finding_description: NonemptyText
@@ -148,6 +163,13 @@ class ResearchRequest(Contract):
     budget: ExecutionBudget = ExecutionBudget()
     independent_review: bool = False
     claim_scope: ClaimScope | None = None
+    html_publishers: tuple[HtmlPublisher, ...] = ()
+
+    def html_publisher(self, url: str) -> str | None:
+        return next(
+            (source.publisher for source in self.html_publishers if source.url == url),
+            None,
+        )
 
     def claim_in_scope(self, finding: "Finding") -> bool | None:
         scope = self.claim_scope
@@ -181,6 +203,17 @@ class ResearchRequest(Contract):
             url_hostname(url) not in self.permitted_domains for url in self.seed_urls
         ):
             raise ValueError("Seed URL is outside the permitted domains")
+        if self.html_publishers:
+            seeds = {direct_url(url, self.permitted_domains) for url in self.seed_urls}
+            sources = {source.url for source in self.html_publishers}
+            if len(sources) != len(self.html_publishers) or not sources <= seeds:
+                raise ValueError(
+                    "Reviewed HTML publishers must name distinct exact HTTPS seeds"
+                )
+            if self.claim_scope is None or self.claim_scope.canonical_subject is None:
+                raise ValueError(
+                    "Reviewed HTML publishers require an explicitly scoped subject"
+                )
         return self
 
 
@@ -214,6 +247,7 @@ class Evidence(Contract):
     supported_period: TimeScope | None = None
     publisher: NonemptyText | None = None
     lineage: NonemptyText | None = None
+    document_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
     explicit: bool = False
     credible: bool = False
 
@@ -268,11 +302,15 @@ class Finding(Contract):
         return self
 
 
+AdvisoryJudgment = Literal["uncertain", "possibly_irrelevant", "conflicting"]
+
+
 class ModelAssessment(Contract):
     assessment_id: NonemptyText
     provider: Literal["cohere", "openai"]
     model: NonemptyText
     prompt_version: NonemptyText
+    judgment: AdvisoryJudgment | None = None
     proposed_classification: ClassificationStatus | None = None
     rationale: NonemptyText
     cited_evidence_ids: tuple[NonemptyText, ...] = ()
@@ -350,17 +388,76 @@ class ProviderUsage(Contract):
     latency_seconds: NonnegativeNumber | None = None
     cost_usd: NonnegativeNumber | None = None
     cost_kind: Literal["measured", "estimated"] | None = None
+    missing_cost: bool = False
+    reported_input_tokens: NonnegativeInt | None = None
+    reported_output_tokens: NonnegativeInt | None = None
+    billed_input_tokens: NonnegativeNumber | None = None
+    billed_output_tokens: NonnegativeNumber | None = None
+    missing_billed_units: bool = False
+    cost_basis: Literal["billed_units", "reconciled_tokens"] | None = None
 
 
 class UsageMetrics(Contract):
     fixture: ProviderUsage = ProviderUsage()
     firecrawl: ProviderUsage = ProviderUsage()
+    direct: ProviderUsage = ProviderUsage()
     cohere: ProviderUsage = ProviderUsage()
     openai: ProviderUsage = ProviderUsage()
 
 
+class ModelRouteEvent(Contract):
+    decision_id: NonemptyText
+    provider: Literal["cohere", "openai"]
+    model: NonemptyText
+    input_reservation: PositiveInt
+    attempts: NonnegativeInt
+    latency_seconds: NonnegativeNumber
+    failure: NonemptyText | None = None
+    assessment_id: NonemptyText | None = None
+
+
+class RetrievalReceipt(Contract):
+    candidate_url: NonemptyText
+    url: NonemptyText
+    observed_at: AwareDatetime
+    outcome: Literal["robots", "redirect", "document", "failure"]
+    status: Annotated[int, Field(ge=100, le=599)] | None = None
+    media_type: Literal["text/plain", "text/html"] | None = None
+    content_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+    content_bytes: NonnegativeInt | None = None
+    redirect_to: NonemptyText | None = None
+    failure: NonemptyText | None = None
+    reused: bool = False
+    method: Literal["direct-https-sha256-v1"] = "direct-https-sha256-v1"
+    publication_date: date | None = None
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> Self:
+        has_body = self.outcome in {"robots", "document"}
+        if (
+            has_body != (self.content_sha256 is not None)
+            or has_body != (self.content_bytes is not None)
+            or has_body != (self.media_type is not None)
+        ):
+            raise ValueError(
+                "Retrieval receipt body metadata does not match its outcome"
+            )
+        if (self.outcome == "failure") != (self.failure is not None) or (
+            self.outcome == "redirect"
+        ) != (self.redirect_to is not None):
+            raise ValueError("Retrieval receipt has inconsistent outcome metadata")
+        if self.reused and self.outcome != "document":
+            raise ValueError("Only verified document receipts can be reused")
+        if self.outcome == "redirect" and self.status not in {301, 302, 303, 307, 308}:
+            raise ValueError("Redirect receipt requires a redirect status")
+        if has_body and self.status != 200:
+            raise ValueError("Retrieval receipt body requires a successful response")
+        return self
+
+
 class ExecutionSummary(Contract):
     run_id: NonemptyText
+    trace_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")] | None = None
     started_at: AwareDatetime
     ended_at: AwareDatetime
     research_status: ExecutionStatus
@@ -376,6 +473,9 @@ class ExecutionSummary(Contract):
     issues: tuple[NonemptyText, ...] = ()
     skipped_operations: tuple[NonemptyText, ...] = ()
     usage: UsageMetrics = UsageMetrics()
+    model_routing: tuple[ModelRouteEvent, ...] = ()
+    retrieval_mode: Literal["fixture", "direct"] = "fixture"
+    retrieval_receipts: tuple[RetrievalReceipt, ...] = ()
 
     @field_validator("started_at", "ended_at")
     @classmethod
@@ -384,6 +484,8 @@ class ExecutionSummary(Contract):
 
     @model_validator(mode="after")
     def validate_runtime(self) -> Self:
+        if self.trace_id is not None and self.trace_id != self.run_id:
+            raise ValueError("Trace ID does not match its research run")
         if self.ended_at < self.started_at:
             raise ValueError("Execution ended before it started")
         if self.research_status is ExecutionStatus.RUNNING:
@@ -419,7 +521,7 @@ class ResearchReport(Contract):
     def validate_references(self) -> Self:
         findings = {item.finding_id: item for item in self.findings}
         evidence = {item.evidence_id: item for item in self.evidence}
-        assessments = {item.assessment_id for item in self.assessments}
+        assessments = {item.assessment_id: item for item in self.assessments}
         decisions = {item.decision_id: item for item in self.decisions}
         if (
             len(findings) != len(self.findings)
@@ -452,9 +554,103 @@ class ResearchReport(Contract):
                 for item in self.decisions
             ):
                 raise ValueError("Decision evaluation timestamp falls outside the run")
-        for assessment in self.assessments:
-            if not evidence.keys() >= set(assessment.cited_evidence_ids):
+        documents = {
+            (
+                receipt.url,
+                receipt.content_sha256,
+                receipt.observed_at,
+                receipt.media_type,
+            )
+            for receipt in self.summary.retrieval_receipts
+            if receipt.outcome == "document"
+            and receipt.candidate_url in self.summary.achieved_scope
+        }
+        for extracted in self.evidence:
+            if self.summary.retrieval_mode != "direct":
+                if extracted.extraction_method == HTML_EXTRACTION_METHOD:
+                    raise ValueError("HTML evidence requires a direct retrieval run")
+                continue
+            if extracted.extraction_method == HTML_EXTRACTION_METHOD:
+                if (
+                    extracted.source_url,
+                    extracted.document_sha256,
+                    extracted.observed_at,
+                    "text/html",
+                ) not in documents:
+                    raise ValueError(
+                        "HTML evidence requires a matching committed document receipt"
+                    )
+                if extracted.publisher is not None and (
+                    self.request.html_publisher(extracted.source_url)
+                    != extracted.publisher
+                    or extracted.source_type is not SourceType.PRIMARY
+                ):
+                    raise ValueError(
+                        "HTML publisher is outside the reviewed source binding"
+                    )
+            elif extracted.extraction_method == PLAINTEXT_EXTRACTION_METHOD:
+                if (
+                    extracted.publisher is not None
+                    or extracted.source_type is not SourceType.UNKNOWN
+                    or not any(
+                        url == extracted.source_url
+                        and timestamp == extracted.observed_at
+                        and media == "text/plain"
+                        and (
+                            extracted.document_sha256 is None
+                            or digest == extracted.document_sha256
+                        )
+                        for url, digest, timestamp, media in documents
+                    )
+                ):
+                    raise ValueError(
+                        "Direct plain-text evidence requires an unattributed document receipt"
+                    )
+            else:
+                raise ValueError(
+                    "Direct evidence uses an unsupported extraction method"
+                )
+        for recorded_assessment in self.assessments:
+            if not evidence.keys() >= set(recorded_assessment.cited_evidence_ids):
                 raise ValueError("Model assessment cites unknown evidence")
+        routes = self.summary.model_routing
+        route_keys: set[tuple[str, str]] = set()
+        linked_ids: set[str] = set()
+        advisory_ids: dict[str, set[str]] = {}
+        for event in routes:
+            key = (event.decision_id, event.provider)
+            target = decisions.get(event.decision_id)
+            if (
+                key in route_keys
+                or target is None
+                or target.classification is not ClassificationStatus.UNCONFIRMED
+                or (event.failure is None) == (event.assessment_id is None)
+                or (event.provider == "openai" and not self.request.independent_review)
+            ):
+                raise ValueError(
+                    "Model routing is inconsistent with the decision or outcome"
+                )
+            route_keys.add(key)
+            if event.assessment_id is not None:
+                assessment = assessments.get(event.assessment_id)
+                if (
+                    assessment is None
+                    or event.assessment_id in linked_ids
+                    or (assessment.provider, assessment.model)
+                    != (event.provider, event.model)
+                    or assessment.proposed_classification
+                    is ClassificationStatus.CONFIRMED
+                    or event.attempts == 0
+                ):
+                    raise ValueError(
+                        "Model route references an inconsistent assessment"
+                    )
+                linked_ids.add(event.assessment_id)
+                advisory_ids.setdefault(event.decision_id, set()).add(
+                    event.assessment_id
+                )
+        if routes and linked_ids != assessments.keys():
+            raise ValueError("Model assessment is missing a route")
         for decision in self.decisions:
             if (
                 decision.run_id != self.summary.run_id
@@ -468,7 +664,7 @@ class ResearchReport(Contract):
                 + decision.conflicting_evidence_ids
                 + decision.contextual_evidence_ids
             )
-            if not evidence.keys() >= set(references) or not assessments.issuperset(
+            if not evidence.keys() >= set(references) or not assessments.keys() >= set(
                 decision.assessment_ids
             ):
                 raise ValueError("Decision references unknown evidence or assessments")
@@ -482,7 +678,12 @@ class ResearchReport(Contract):
                 <= set(target.supporting_evidence_ids)
                 or not set(item.conflicting_evidence_ids)
                 <= set(target.conflicting_evidence_ids)
-                or not assessments.issuperset(item.assessment_ids)
+                or not assessments.keys() >= set(item.assessment_ids)
+                or (
+                    routes
+                    and set(item.assessment_ids)
+                    != advisory_ids.get(item.decision_id, set())
+                )
             ):
                 raise ValueError(
                     "Review item references an unknown or inconsistent record"
@@ -500,7 +701,32 @@ class ResearchReport(Contract):
 
         domains = self.request.permitted_domains
         as_of = self.summary.ended_at.date()
-        usable = False
+        from web_research_agent.source_policy import direct_url
+
+        for receipt in self.summary.retrieval_receipts:
+            if (
+                not self.summary.started_at
+                <= receipt.observed_at
+                <= self.summary.ended_at
+            ):
+                raise ValueError("Retrieval receipt falls outside the run")
+            for url in (receipt.candidate_url, receipt.url, receipt.redirect_to):
+                if url is not None and direct_url(url, domains) != url:
+                    raise ValueError("Retrieval receipt URL violates source policy")
+        if self.summary.retrieval_mode == "direct":
+            if not set(self.summary.achieved_scope) <= {
+                item.candidate_url
+                for item in self.summary.retrieval_receipts
+                if item.outcome == "document"
+            }:
+                raise ValueError("Direct committed scope requires document receipts")
+        elif self.summary.retrieval_receipts:
+            raise ValueError("Fixture reports cannot contain direct retrieval receipts")
+        usable = any(
+            receipt.outcome == "document"
+            and receipt.candidate_url in self.summary.achieved_scope
+            for receipt in self.summary.retrieval_receipts
+        )
         for decision in self.decisions:
             is_latest = decision == latest[decision.finding_id]
             decision_date = decision.evaluated_on or as_of

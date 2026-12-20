@@ -1,0 +1,16 @@
+{
+  "question": "Can the authorized IANA reserved domains documentation page be retrieved and audited?",
+  "finding_description": "Transport and provenance smoke only",
+  "permitted_domains": ["www.iana.org"],
+  "seed_urls": ["https://www.iana.org/domains/reserved"],
+  "budget": {
+    "max_candidates": 1,
+    "max_retrieval_attempts": 2,
+    "max_retries": 0,
+    "runtime_seconds": 20,
+    "finalization_seconds": 5,
+    "cohere": {"max_calls": 0, "input_tokens": 1, "output_tokens": 1, "max_output_per_call": 1},
+    "openai": {"max_calls": 0, "input_tokens": 1, "output_tokens": 1, "max_output_per_call": 1}
+  },
+  "independent_review": false
+}

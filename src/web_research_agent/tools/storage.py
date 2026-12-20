@@ -6,7 +6,7 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import AwareDatetime
 
@@ -20,10 +20,13 @@ from web_research_agent.schemas import (
     ExportStatus,
     Finding,
     FindingDecision,
+    ModelAssessment,
+    ModelRouteEvent,
     NonnegativeInt,
     ProviderUsage,
     ResearchReport,
     ResearchRequest,
+    RetrievalReceipt,
     ReviewItem,
     StopReason,
     UsageMetrics,
@@ -104,10 +107,19 @@ class Snapshot:
 
 
 class RunProgress(Contract):
+    trace_id: str | None = None
     evaluated_at: AwareDatetime
     queue: tuple[str, ...] | None = None
     attempts: NonnegativeInt | None = 0
     truncated: bool = False
+    fixture_usage: ProviderUsage | None = None
+    direct_usage: ProviderUsage = ProviderUsage()
+    retrieval_mode: Literal["fixture", "direct"] = "fixture"
+    retrieval_receipts: tuple[RetrievalReceipt, ...] = ()
+    cohere_usage: ProviderUsage = ProviderUsage()
+    openai_usage: ProviderUsage = ProviderUsage()
+    model_routing: tuple[ModelRouteEvent, ...] = ()
+    assessments: tuple[ModelAssessment, ...] = ()
 
 
 def summarize(
@@ -127,6 +139,10 @@ def summarize(
         or item.conflicting_evidence_ids
         or item.contextual_evidence_ids
         for item in latest.values()
+    )
+    usable |= any(
+        receipt.outcome == "document" and receipt.candidate_url in snapshot.scope
+        for receipt in progress.retrieval_receipts
     )
     confirmed = sum(
         item.classification is ClassificationStatus.CONFIRMED
@@ -182,11 +198,19 @@ def summarize(
         issues=issues,
         skipped_operations=skipped,
         usage=UsageMetrics(
-            fixture=ProviderUsage(
+            fixture=progress.fixture_usage
+            or ProviderUsage(
                 attempts=progress.attempts,
                 missing_usage=progress.attempts is None,
-            )
+            ),
+            direct=progress.direct_usage,
+            cohere=progress.cohere_usage,
+            openai=progress.openai_usage,
         ),
+        model_routing=progress.model_routing,
+        retrieval_mode=progress.retrieval_mode,
+        retrieval_receipts=progress.retrieval_receipts,
+        trace_id=progress.trace_id,
     )
 
 
@@ -213,7 +237,13 @@ class Store:
         self.connection.close()
 
     def start(
-        self, run_id: str, request: ResearchRequest, started_at: datetime
+        self,
+        run_id: str,
+        request: ResearchRequest,
+        started_at: datetime,
+        *,
+        trace_id: str | None = None,
+        retrieval_mode: Literal["fixture", "direct"] = "fixture",
     ) -> None:
         with self.connection:
             self._write(
@@ -222,7 +252,14 @@ class Store:
             )
             self._write(
                 "INSERT INTO run_progress VALUES (?, ?)",
-                (run_id, RunProgress(evaluated_at=started_at).model_dump_json()),
+                (
+                    run_id,
+                    RunProgress(
+                        evaluated_at=started_at,
+                        trace_id=trace_id,
+                        retrieval_mode=retrieval_mode,
+                    ).model_dump_json(),
+                ),
             )
 
     def _write(self, sql: str, parameters: tuple[object, ...]) -> None:
@@ -479,7 +516,12 @@ class Store:
             self._require_running(summary.run_id)
             self._insert_revisions(summary.run_id, decisions, reviews)
             request, _, _ = self._run(summary.run_id)
-            self._build_report(request, summary, self.snapshot(summary.run_id))
+            self._build_report(
+                request,
+                summary,
+                self.snapshot(summary.run_id),
+                self.progress(summary.run_id),
+            )
             self._write(
                 "UPDATE runs SET summary = ? WHERE run_id = ? AND summary IS NULL",
                 (summary.model_dump_json(), summary.run_id),
@@ -537,11 +579,14 @@ class Store:
                 StopReason.FATAL_ERROR,
                 ("Terminal research outcome was not committed.",),
             )
-        return self._build_report(request, summary, snapshot)
+        return self._build_report(request, summary, snapshot, self.progress(run_id))
 
     @staticmethod
     def _build_report(
-        request: ResearchRequest, summary: ExecutionSummary, snapshot: Snapshot
+        request: ResearchRequest,
+        summary: ExecutionSummary,
+        snapshot: Snapshot,
+        progress: RunProgress,
     ) -> ResearchReport:
         if (
             summary.achieved_scope != snapshot.scope
@@ -556,6 +601,12 @@ class Store:
             for d in decisions.values()
             if d.classification == "unconfirmed"
         }
+        assessment_ids: dict[str, list[str]] = {}
+        for route in summary.model_routing:
+            if route.assessment_id:
+                assessment_ids.setdefault(route.decision_id, []).append(
+                    route.assessment_id
+                )
         return ResearchReport(
             schema_version="1.1",
             request=request,
@@ -564,7 +615,15 @@ class Store:
             evidence=snapshot.evidence,
             decisions=snapshot.decisions,
             claim_bindings=snapshot.bindings,
+            assessments=progress.assessments,
             review_queue=tuple(
-                r for r in snapshot.reviews if r.decision_id in active_reviews
+                ReviewItem.model_validate(
+                    {
+                        **r.model_dump(),
+                        "assessment_ids": assessment_ids.get(r.decision_id, ()),
+                    }
+                )
+                for r in snapshot.reviews
+                if r.decision_id in active_reviews
             ),
         )

@@ -4,6 +4,7 @@ from itertools import combinations
 from typing import NamedTuple
 
 from web_research_agent.schemas import (
+    HTML_EXTRACTION_METHOD,
     ClaimEvidenceBinding,
     ClassificationStatus,
     Evidence,
@@ -167,6 +168,15 @@ def assess_evidence(
             and item.observed_at.date() > evaluation_day
         ):
             continue
+        reviewed_html = (
+            item.extraction_method == HTML_EXTRACTION_METHOD
+            and request is not None
+            and item.document_sha256 is not None
+            and request.html_publisher(item.source_url) == item.publisher
+            and item.source_type is SourceType.PRIMARY
+        )
+        if item.extraction_method == HTML_EXTRACTION_METHOD and not reviewed_html:
+            continue
         subject = " ".join(claim.canonical_subject.split())
         excerpt = " ".join(item.excerpt.split()).removesuffix(".")
         publisher = " ".join(item.publisher.split())
@@ -212,7 +222,9 @@ def assess_evidence(
             weak = True
             continue
         if item.source_type is SourceType.PRIMARY and (
-            attributed_direct or (publisher == subject and not attributed_independent)
+            reviewed_html
+            or attributed_direct
+            or (publisher == subject and not attributed_independent)
         ):
             primary = True
             supporters.add(item.evidence_id)

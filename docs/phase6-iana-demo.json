@@ -1,0 +1,24 @@
+{
+  "question": "Does IANA state that example.com and example.org are maintained for documentation purposes?",
+  "finding_description": "IANA's complete public paragraph describing the Example Domains",
+  "permitted_domains": ["www.iana.org"],
+  "seed_urls": ["https://www.iana.org/domains/reserved"],
+  "claim_scope": {
+    "canonical_subject": "As described in RFC 2606 and RFC 6761, a number of domains such as example.com and example.org",
+    "predicate": "are maintained",
+    "claim_object": "for documentation purposes. These domains may be used as illustrative examples in documents without prior coordination with us. They are not available for registration or transfer"
+  },
+  "html_publishers": [
+    {"url": "https://www.iana.org/domains/reserved", "publisher": "Internet Assigned Numbers Authority"}
+  ],
+  "budget": {
+    "max_candidates": 1,
+    "max_retrieval_attempts": 2,
+    "max_retries": 0,
+    "runtime_seconds": 20,
+    "finalization_seconds": 5,
+    "cohere": {"max_calls": 0, "input_tokens": 1, "output_tokens": 1, "max_output_per_call": 1},
+    "openai": {"max_calls": 0, "input_tokens": 1, "output_tokens": 1, "max_output_per_call": 1}
+  },
+  "independent_review": false
+}

@@ -63,6 +63,8 @@ def render_markdown(report: ResearchReport) -> str:
         "",
         *[f"- {_text(value)}" for value in summary.achieved_scope],
     ]
+    if summary.trace_id is not None:
+        lines.insert(3, f"**Trace reference** {_text(summary.trace_id)}")
     if not summary.achieved_scope:
         lines.append("No candidates were committed.")
     if summary.non_exhaustive:
@@ -108,16 +110,54 @@ def render_markdown(report: ResearchReport) -> str:
                     f"  - Published: {_text(item.publication_date or 'unknown')}",
                     f"  - Extraction: {_text(item.extraction_method)}",
                 ]
+                if item.publisher is not None:
+                    lines.append(f"  - Publisher: {_text(item.publisher)}")
+                if item.supported_period is not None:
+                    period = item.supported_period
+                    lines.append(
+                        f"  - Evidence period: {_text(period.start or 'unknown')} to {_text(period.end or 'unknown')}"
+                    )
+                if item.document_sha256 is not None:
+                    lines.append(f"  - Document SHA-256: {item.document_sha256}")
         lines.append("")
     lines += ["## Review queue", ""]
+    assessments = {item.assessment_id: item for item in report.assessments}
     for review in report.review_queue:
         lines += [
             f"- {_text(review.claim)}",
             f"  - {_text(review.uncertainty_reason)}",
             f"  - Next step: {_text(review.suggested_next_step)}",
         ]
+        for assessment_id in review.assessment_ids:
+            assessment = assessments[assessment_id]
+            lines.append(
+                f"  - Advisory judgment ({_text(assessment.provider)}): "
+                f"{_text(assessment.rationale)}"
+            )
     if not report.review_queue:
         lines.append("No unresolved findings queued for review.")
+    if summary.model_routing:
+        lines += ["", "## Model advisory", ""]
+        for event in summary.model_routing:
+            outcome = event.failure or "assessment recorded"
+            lines.append(
+                f"- {_text(event.provider)} ({_text(event.model)}) — {_text(outcome)}. "
+                f"{event.attempts} attempts, {event.latency_seconds:.3f} s."
+            )
+    if summary.retrieval_receipts:
+        lines += [
+            "",
+            "## Direct retrieval",
+            "",
+            f"Attempts: {summary.usage.direct.attempts}",
+        ]
+        for receipt in summary.retrieval_receipts:
+            result = receipt.failure or receipt.outcome
+            lines.append(f"- {_text(receipt.url)} — {_text(result)}")
+            if receipt.redirect_to:
+                lines.append(f"  - Authorized redirect: {_text(receipt.redirect_to)}")
+            if receipt.content_sha256:
+                lines.append(f"  - SHA-256: {receipt.content_sha256}")
     if summary.issues or summary.skipped_operations:
         lines += ["", "## Issues and skipped operations", ""]
         lines.extend(

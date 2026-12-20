@@ -115,3 +115,20 @@ def permitted_redirect(
     except ValueError:
         return None
     return destination if is_permitted_url(destination, permitted_domains) else None
+
+
+def direct_url(url: str, permitted_domains: Collection[str]) -> str:
+    """Narrow the existing source policy to the first live HTTP transport."""
+    parsed, host = _retrieval_url_parts(url)
+    path = parsed.path or "/"
+    if (
+        host not in permitted_domains
+        or parsed.scheme != "https"
+        or parsed.port not in (None, 443)
+        or "?" in url.split("#", 1)[0]
+        or len(url) > 2048
+        or not re.fullmatch(r"/[A-Za-z0-9/._~-]*", path)
+        or any(part in {".", ".."} for part in path.split("/"))
+    ):
+        raise ValueError("URL is outside the direct retrieval policy")
+    return f"https://{host}{path}"

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import pytest
 
@@ -50,18 +50,21 @@ def test_finding_identity_preserves_meaningful_case_and_time() -> None:
         "predicate": "uses",
         "claim_object": "Product X",
     }
-    base = Finding(**values)
+    base = Finding.model_validate(values)
     assert (
         base.finding_id
-        == Finding(**{**values, "canonical_subject": "  Example Co  "}).finding_id
-    )
-    assert (
-        base.finding_id != Finding(**{**values, "claim_object": "Product x"}).finding_id
+        == Finding.model_validate(
+            {**values, "canonical_subject": "  Example Co  "}
+        ).finding_id
     )
     assert (
         base.finding_id
-        != Finding(
-            **values, supported_time_scope=TimeScope(start="2023-01-01")
+        != Finding.model_validate({**values, "claim_object": "Product x"}).finding_id
+    )
+    assert (
+        base.finding_id
+        != Finding.model_validate(
+            {**values, "supported_time_scope": TimeScope(start=date(2023, 1, 1))}
         ).finding_id
     )
 

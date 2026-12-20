@@ -16,7 +16,7 @@ class Discovery:
 
 
 def find(
-    request: ResearchRequest, source: FixtureSource, expired: Callable[[], bool]
+    request: ResearchRequest, source: FixtureSource | None, expired: Callable[[], bool]
 ) -> Discovery:
     queue: dict[str, Candidate] = {}
     skipped = 0
@@ -32,7 +32,7 @@ def find(
         return Discovery((), True, issues(), StopReason.DEADLINE_REACHED)
     for raw_url, origin in chain(
         ((url, "seed") for url in request.seed_urls),
-        ((url, "search") for url in source.discover()),
+        ((url, "search") for url in (source.discover() if source is not None else ())),
     ):
         if expired():
             return Discovery(

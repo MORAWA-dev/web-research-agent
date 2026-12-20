@@ -120,7 +120,7 @@ def plan(
             cited.update(prior.contextual_evidence_ids)
         rationale = {
             ClassificationStatus.IRRELEVANT: "The finding is outside the requested scope.",
-            ClassificationStatus.CONFIRMED: "Attributable fixture evidence confirms the structured claim.",
+            ClassificationStatus.CONFIRMED: "Attributable evidence confirms the structured claim.",
             ClassificationStatus.UNCONFIRMED: (
                 "Admissible evidence materially conflicts."
                 if verdict.conflicting_ids

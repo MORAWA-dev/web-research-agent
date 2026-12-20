@@ -7,12 +7,17 @@
 .venv/
 __pycache__/
 *.pyc
+.mypy_cache/
 .pytest_cache/
 .ruff_cache/
 
 # Generated data
 data/
 outputs/
+
+# Local agent tooling
+.agents/
+skills-lock.json
 
 # macOS
 .DS_Store

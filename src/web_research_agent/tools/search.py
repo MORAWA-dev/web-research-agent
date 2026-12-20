@@ -43,6 +43,15 @@ class FixtureSource(Protocol):
     def fetch(self, url: str) -> FixturePage: ...
 
 
+class FixtureProvider:
+    def __init__(self, source: FixtureSource) -> None:
+        self._source = source
+
+    def retrieve(self, url: str, *, timeout_seconds: float) -> FixturePage:
+        # Local fixtures have no transport timeout. The controller rejects late results.
+        return self._source.fetch(url)
+
+
 class LocalFixtures:
     def __init__(self, corpus: FixtureCorpus) -> None:
         self._urls = corpus.discovery_urls
